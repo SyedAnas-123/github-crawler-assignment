@@ -1,0 +1,67 @@
+name: GitHub Crawler Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  schedule:
+    - cron: '0 0 * * *' # Runs daily at midnight
+
+jobs:
+  crawl-and-dump:
+    runs-on: ubuntu-latest
+    
+    # 1. Setup Postgres Service Container
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: github_data
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      # 2. Setup steps
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # 3. Setup Postgres Schema
+      - name: Initialize Database
+        env:
+          PGPASSWORD: password
+        run: psql -h localhost -U user -d github_data -f setup-postgres.sql
+
+      # 4. Crawl Stars
+      - name: Run Crawler
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Default token
+          DATABASE_URL: postgresql://user:password@localhost:5432/github_data
+        run: python main.py
+
+      # 5. Dump contents
+      - name: Dump Database to CSV
+        env:
+          PGPASSWORD: password
+        run: |
+          psql -h localhost -U user -d github_data -c "\copy (SELECT * FROM repositories) TO 'repositories_dump.csv' CSV HEADER"
+
+      # 6. Upload Artifact
+      - name: Upload CSV Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawler-database-dump
+          path: repositories_dump.csv
